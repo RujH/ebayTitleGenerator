@@ -18,14 +18,19 @@ type AskResp = {
 
 type Resp = OkResp | AskResp;
 
-type AskAnswers = Partial<{
-  part: string;          // maps to part_name
-  make: string;
-  models: string;        // comma/space/slash separated
-  years: string;         // "2012-2015" or "2012,2013"
-  position: string;      // e.g. LH/RH/Front/Rear
-  chassis: string;       // e.g. E46, W204
-}>;
+type AskKey = 'part' | 'make' | 'models' | 'years' | 'position' | 'chassis';
+
+type AskAnswers = Partial<Record<AskKey, string>>;
+
+type RequestPayload = {
+  part_number: string;
+  part_name?: string;
+  make?: string;
+  models?: string[];
+  years?: number[] | [number, number];
+  position?: string;
+  chassis?: string;
+};
 
 export default function Home() {
   const [pn, setPn] = useState('');
@@ -67,7 +72,7 @@ export default function Home() {
     return undefined;
   }
 
-  async function sendRequest(payload: Record<string, any>) {
+  async function sendRequest(payload: RequestPayload) {
     const res = await fetch(webhook, {
       method: 'POST',
       headers: {
@@ -82,21 +87,25 @@ export default function Home() {
       throw new Error(`HTTP ${res.status} ${res.statusText}${text ? ` — ${text}` : ''}`);
     }
 
-    const raw: any = await res.json();
+    const raw = (await res.json()) as unknown;
 
     // Normalize to our UI shape
-    if (raw && (raw.status === 'ok' || raw.status === 'ask')) {
-      return raw as Resp;
-    }
-    if (raw && raw.title) {
-      const normalized: OkResp = {
-        status: 'ok',
-        source: (raw.source as 'existing' | 'generated') ?? 'existing',
-        title: String(raw.title),
-        item_id: raw.item_id ?? null,
-        part_number: raw.part_number ?? payload.part_number ?? null,
-      };
-      return normalized;
+    if (typeof raw === 'object' && raw !== null) {
+      const obj = raw as Record<string, unknown>;
+      if (typeof obj.status === 'string' && (obj.status === 'ok' || obj.status === 'ask')) {
+        return obj as unknown as Resp;
+      }
+      if ('title' in obj) {
+        const source = obj.source === 'existing' || obj.source === 'generated' ? obj.source : 'existing';
+        const normalized: OkResp = {
+          status: 'ok',
+          source,
+          title: String(obj.title),
+          item_id: typeof obj.item_id === 'string' ? obj.item_id : null,
+          part_number: typeof obj.part_number === 'string' ? obj.part_number : payload.part_number ?? null,
+        };
+        return normalized;
+      }
     }
     throw new Error('Unexpected response from server.');
   }
@@ -114,8 +123,9 @@ export default function Home() {
       const data = await sendRequest({ part_number });
       setResult(data);
       setAnswers({}); // reset any stale answers
-    } catch (err: any) {
-      setError(err?.message || 'Could not reach server.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Could not reach server.';
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -124,7 +134,7 @@ export default function Home() {
   async function handleProvideDetails() {
     if (!result || result.status !== 'ask') return;
 
-    const base: Record<string, any> = { part_number: pn.trim() };
+    const base: RequestPayload = { part_number: pn.trim() };
 
     // Map textual answers -> payload fields expected by your n8n/LLM
     if (answers.part) base.part_name = answers.part.trim();
@@ -141,8 +151,9 @@ export default function Home() {
     try {
       const data = await sendRequest(base);
       setResult(data);
-    } catch (err: any) {
-      setError(err?.message || 'Could not reach server.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Could not reach server.';
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -197,7 +208,7 @@ export default function Home() {
   };
 
   // Fields UI to render for "ask"
-  const askFieldLabels: Record<string, string> = {
+  const askFieldLabels: Record<AskKey, string> = {
     part: 'Part Name (e.g., Alternator, Door Cover Panel)',
     make: 'Vehicle Make (e.g., BMW, Toyota)',
     models: 'Model(s) (comma or slash separated, up to 4)',
@@ -206,7 +217,11 @@ export default function Home() {
     chassis: 'Chassis code (e.g., E46, W204, if known)',
   };
 
-  const needed = useMemo(() => (result?.status === 'ask' ? result.needed_fields : []), [result]);
+  const needed = useMemo(() => (
+    result?.status === 'ask'
+      ? (result.needed_fields.filter((k): k is AskKey => (k as string) in askFieldLabels))
+      : []
+  ), [result]);
 
   return (
     <div style={wrapStyle}>
@@ -278,7 +293,7 @@ export default function Home() {
                 <div key={key} style={{ marginBottom: 10 }}>
                   <label style={{ fontSize: 13, color: colors.sub }}>{askFieldLabels[key] ?? key}</label>
                   <input
-                    value={(answers as any)[key] ?? ''}
+                    value={answers[key] ?? ''}
                     onChange={(e) => setAnswers((prev) => ({ ...prev, [key]: e.target.value }))}
                     placeholder={askFieldLabels[key] ?? key}
                     style={askInputStyle}
